@@ -1,26 +1,34 @@
 # PElastic Search
 
-A lightweight, pluggable, and dependency-free PHP library acting as an analog to Elasticsearch. It's designed to bring powerful full-text search capabilities to PHP applications without the need for installing Java or setting up complex Elasticsearch clusters.
+A lightweight, pluggable, and dependency-free PHP library acting as an analog to Elasticsearch. It brings fast, relevant full-text search to PHP applications without needing Java or an external search cluster.
 
 ## Features
 
-- **Facade Client**: Access all features via a simple 1-line `Client` API.
-- **Multiple Collections**: Index and search entirely different entities (e.g. `articles`, `restaurants`, `users`) in isolated indexes.
-- **TF-IDF Scoring**: Uses the industry standard Term Frequency - Inverse Document Frequency algorithm to rank search results.
-- **Pluggable Storage**: Store your inverted index locally in **SQLite** (perfect for single-server setups), or in a centralized **MySQL** database.
-- **Delta Updates**: Sync individual records instantly without needing to rebuild the entire database index.
-- **Fuzziness (Typo Tolerance)**: Supports searching with typos based on the Levenshtein distance.
-- **Transliteration**: Built-in support for cross-alphabet matching. Search for "kompot", and it will find "компот" in Cyrillic texts.
-- **Multi-field Filtering**: Combine full-text search with exact match filters (e.g., search for a dish only within a specific `restaurant_id`).
+- **Facade Client**: Access all indexing and search features via a simple `Client` API.
+- **Multiple Collections**: Index and search different entities (e.g. `articles`, `restaurants`, `users`) in isolated collections, with optional per-collection database sources and charsets.
+- **Okapi BM25 Ranking + Field Weights**: Uses the industry-standard BM25 algorithm (with document length normalization, TF saturation, strictly positive IDF, multi-term coordination boost, and configurable `field_weights`).
+- **High-Throughput Pluggable Storage**: Store inverted indexes locally in **SQLite** (WAL mode + batched multi-row inserts + B-tree term indexes) or in centralized **MySQL/MariaDB** (`utf8mb4` + `utf8mb4_bin` exact term keys + `VARCHAR(191)` compatibility).
+- **Multibyte Fuzzy Search (Typo Tolerance)**: UTF-8 character-level **Damerau-Levenshtein** distance (accurately handles Cyrillic, Ukrainian, European diacritics, insertions, deletions, substitutions, and adjacent transpositions), supporting both integer distance and `'auto'` mode.
+- **Prefix / Autocomplete Search**: Fast B-tree range prefix matching (`"комп"` finds `"компот"`, `"margh"` finds `"Margherita"`), automatically ranked below exact matches.
+- **Smart Transliteration & Keyboard Layout Fallback**: Consistent phonetic Cyrillic (Russian/Ukrainian/Belarusian) ↔ Latin transliteration (`"shashlyk"` ↔ `"шашлык"`, `"borshch"` ↔ `"борщ"`, `"kompot"` ↔ `"компот"`) plus automatic keyboard-layout fallback (`"rjvgjn"` → `"компот"`, `"зшяяф"` → `"pizza"`).
+- **Multi-Encoding Compatibility**: Full support for legacy and modern charsets (`UTF-8`, `utf8mb4`, `Windows-1251`/`cp1251`, `KOI8-R`, `KOI8-U`, `CP866`, `Windows-1252`/`latin1`, `ISO-8859-*`, `MacCyrillic`, `UTF-16`/`UTF-32` BOM, `Shift_JIS`, `GBK`, and `'auto'` detection), Unicode NFC normalization, and malformed UTF-8 repair.
+- **Rich Text Analysis**: Safe HTML tag stripping & entity decoding, Russian `ё`/`е` folding, Ukrainian apostrophe & hyphenated compound handling, optional EN/RU/UK stemming, and optional stopwords.
+- **Advanced Filtering**: Combine full-text search (or filter-only queries) with exact match, `IN`-list arrays, and comparison operators (`>=`, `<=`, `>`, `<`, `!=`, `contains`).
+- **Delta Updates**: Sync or delete individual records atomically without rebuilding the entire index.
 
-## Environment Check
+## Environment Check & Tests
 
-Before using the library, ensure your server meets the requirements. You can run the included compatibility checker:
+Verify server requirements:
 
 ```bash
 php check_env.php
 ```
-Or open `check_env.php` in your browser.
+
+Run the built-in test suite & benchmark:
+
+```bash
+php tests/run.php
+```
 
 ## Installation
 
@@ -31,8 +39,6 @@ composer require alex/pelastic-search
 ```
 
 ## Configuration (`config.php`)
-
-Create a configuration array for your storage and indexes. You can define multiple distinct collections.
 
 ```php
 <?php
@@ -50,43 +56,68 @@ return [
         'mysql_collation' => 'utf8mb4_unicode_ci',
     ],
     'source' => [
-        // Connection config for the primary database where you read data from
-        'dsn' => 'mysql:host=localhost;dbname=my_app;charset=utf8',
+        'dsn' => 'mysql:host=localhost;dbname=my_app;charset=utf8mb4',
         'user' => 'root',
         'password' => 'secret',
-        'charset' => 'utf8', 
+        'charset' => 'utf8mb4', // Accepts utf8, utf8mb4, cp1251, windows-1251, koi8-r, koi8-u, cp866, latin1, utf-16, auto, etc.
+        'smart_utf8' => false,  // Set true if legacy table mixes UTF-8 and non-UTF-8 rows
+    ],
+    'search' => [
+        'query_charset' => 'auto',   // Accepts both UTF-8 and legacy source-charset queries
+        'output_charset' => 'UTF-8', // Optional output conversion (e.g. 'cp1251')
+        'prefix_search' => true,
+        'keyboard_layout' => true,
+        'strip_html' => true,
+        'fold_yo' => true,
+        'min_token_length' => 2,
     ],
     'indexes' => [
-        // Collection 1: Articles
         'articles' => [
             'source' => [
                 'table' => 'source_articles',
                 'id_column' => 'id',
-                'chunk_size' => 1000
+                'chunk_size' => 1000,
+                // Optional per-collection overrides: 'dsn', 'user', 'password', 'charset', 'where'
             ],
-            'fields' => ['title', 'content', 'restaurant_id'], // Fields to tokenize & store
-            'return_field' => 'title', // Default field to return in results
-            'fuzziness' => 1, // Max Levenshtein distance
-            'transliterate' => true, // Enables matching cross-alphabet
+            'fields' => ['title', 'content', 'restaurant_id'],
+            'field_weights' => [
+                'title' => 3.0,
+                'content' => 1.0,
+                'restaurant_id' => 0.0, // Store only (filterable, not tokenized)
+            ],
+            'return_field' => 'title',
+            'fuzziness' => 'auto', // 0, 1, 2, or 'auto'
+            'transliterate' => true,
+            // Optional:
+            // 'stemming' => 'auto',  // false | 'auto' | 'en' | 'ru' | 'uk'
+            // 'stopwords' => 'auto', // false | 'auto' | ['en', 'ru', 'uk'] | custom list
+            // 'match_mode' => 'or',  // 'or' | 'and'
         ],
-        // Collection 2: Restaurants
-        'restaurants' => [
-            'source' => [
-                'table' => 'restaurants',
-                'id_column' => 'id'
-            ],
-            'fields' => ['name', 'description'],
-            'return_field' => 'name',
-            'fuzziness' => 2,
-            'transliterate' => false
-        ]
-    ]
+    ],
 ];
 ```
 
-## Usage & Examples
+## Encoding Compatibility Guide
 
-First, initialize the Facade client with your config:
+PElastic internally stores all index terms and document metadata as clean, NFC-normalized **UTF-8** (`JSON_UNESCAPED_UNICODE`), while seamlessly interfacing with legacy databases and applications:
+
+1. **Legacy Database Sources (`cp1251`, `koi8-r`, `koi8-u`, `cp866`, `latin1`/`Windows-1252`, `MacCyrillic`, `UTF-16`, `Shift_JIS`, `GBK`)**:
+   - Set `'source' => ['charset' => 'cp1251']` (or per collection under `indexes.<name>.source.charset`).
+   - All MySQL/IANA/Windows aliases (`utf8mb4`, `utf8mb3`, `win1251`, `cp1251_general_ci`, `ibm866`, `latin1`, etc.) are automatically normalized without throwing `ValueError`.
+   - Stored document fields (`fields_json`) are converted to valid UTF-8 before JSON serialization, preventing silent `json_encode` failures.
+2. **Mixed-Encoding Databases**:
+   - If an older database contains both `Windows-1251` and `UTF-8` rows in the same table, set `'charset' => 'cp1251', 'smart_utf8' => true` (or `'charset' => 'auto'`).
+3. **Legacy MySQL `latin1` Tables Storing Raw `cp1251` Bytes**:
+   - Omit `source.db_charset` and omit `charset=...` from the MySQL DSN so MySQL sends raw bytes, then set `'source' => ['charset' => 'cp1251']` so PElastic converts them accurately without double-encoding.
+4. **Query & Output Encodings**:
+   - `'query_charset' => 'auto'` (default) handles UTF-8 queries AND raw legacy-charset queries on the same index automatically.
+   - If a legacy application requires responses in `cp1251`, set `'output_charset' => 'cp1251'` globally or per search call.
+5. **Unicode Edge Cases**:
+   - Strips UTF-8/UTF-16/UTF-32 BOMs automatically.
+   - Normalizes macOS/NFD decomposed Unicode (`и` + combining breve → `й`, `e` + acute → `é`) to NFC when `ext-intl` is enabled.
+   - Repairs truncated/invalid UTF-8 byte sequences so regex tokenization and JSON storage never silently drop documents.
+
+## Usage & Examples
 
 ```php
 require __DIR__ . '/vendor/autoload.php';
@@ -95,86 +126,79 @@ use PElastic\Client;
 $client = new Client(__DIR__ . '/config.php');
 ```
 
-### 1. Batch Indexing a Collection
-To build the initial inverted index, stream data from your source database into PElastic.
+### 1. Indexing & Rebuilding
+
 ```php
-// Rebuilds the whole 'articles' index from the source DB table
+// Batch index collection from source DB (uses keyset pagination + batched inserts)
 $indexedCount = $client->indexAll('articles');
-echo "Indexed $indexedCount articles!";
+
+// Clean and rebuild from scratch
+$indexedCount = $client->rebuild('articles');
+
+// Inspect stats
+$stats = $client->getStats('articles'); // ['total_docs' => ..., 'avg_length' => ...]
 ```
 
-### 2. Basic Search
+### 2. Search, Prefix, Fuzziness, Transliteration & Layout Fallback
+
 ```php
-// Search the 'restaurants' collection for "Trattoria"
+// Basic BM25 search
 $results = $client->search('restaurants', 'Trattoria');
 
-foreach ($results as $res) {
-    echo "ID: " . $res['id'] . " | Score: " . $res['score'] . " | Name: " . $res['field_value'] . "\n";
-}
+// Prefix / autocomplete search
+$results = $client->search('articles', 'комп');
+
+// Cross-alphabet transliteration & typo tolerance
+$results = $client->search('articles', 'shashlyk'); // finds "шашлык"
+$results = $client->search('articles', 'кампот');   // finds "компот"
+
+// Wrong keyboard layout automatic fallback
+$results = $client->search('articles', 'rjvgjn');   // finds "компот"
+
+// Per-query options override
+$results = $client->search('articles', 'pizza margherita', 10, [], [
+    'match_mode' => 'and',
+    'fuzziness' => 'auto',
+    'output_charset' => 'UTF-8',
+]);
 ```
 
-### 3. Fuzziness (Typo Tolerance)
-If your `config.php` has `fuzziness => 2` for the `restaurants` index, it will automatically handle typos.
+### 3. Multi-field & Operator Filtering
+
 ```php
-// Will still find "Trattoria" even with typos
-$results = $client->search('restaurants', 'Tratoria'); 
-$results = $client->search('restaurants', 'Tratorria'); 
+// Exact match
+$results = $client->search('articles', 'Pizza', 10, ['restaurant_id' => 10]);
+
+// IN-list & numeric range filters
+$results = $client->search('articles', 'Pizza', 10, [
+    'restaurant_id' => [10, 20],
+    'price' => ['>=' => 100, '<=' => 350],
+]);
+
+// Filter-only query (empty search string)
+$results = $client->search('articles', '', 20, ['restaurant_id' => 10]);
 ```
 
-### 4. Transliteration (Cross-alphabet)
-If your `config.php` has `transliterate => true` for the `articles` index:
+### 4. Delta Sync & Delete
+
 ```php
-// User types in Latin, but the document contains "Вкусный домашний компот"
-$results = $client->search('articles', 'kompot'); 
-
-// User types in Cyrillic but makes a typo ("кампот"), handled by Fuzziness + Transliteration
-$results = $client->search('articles', 'кампот'); 
-```
-
-### 5. Multi-field Filtering (Full text + Exact Match)
-Perfect for marketplaces. Search for a dish, but ONLY within a specific restaurant.
-```php
-// We search for "Pizza", but only within restaurant ID = 10
-$filters = ['restaurant_id' => 10];
-$results = $client->search('articles', 'Pizza', 10, $filters);
-
-foreach ($results as $res) {
-    echo "Found Dish: " . $res['field_value'];
-    echo "Restaurant ID: " . $res['fields']['restaurant_id']; // Access other stored fields
-}
-```
-
-### 6. Delta Indexing / Sync Single Document
-When a user updates a post or a new product is added, you do *not* need to run `indexAll()`. Just sync the single document.
-```php
-// This will automatically delete the old terms for ID 4 and index the new ones
+// Atomically update or insert a single document
 $client->syncDocument('articles', [
     'id' => 4,
     'title' => 'New Margherita Pizza 2026',
     'content' => 'Updated freshly baked pizza',
-    'restaurant_id' => 10
+    'restaurant_id' => 10,
 ]);
-```
 
-### 7. Delete Document
-Remove a document and its search index postings immediately.
-```php
+// Remove a document and its postings
 $client->deleteDocument('articles', 4);
 ```
 
-### 8. Full Rebuild / Reset
-If your storage index ever becomes out of sync with your source database (e.g. documents were removed directly from the DB without calling `deleteDocument`), you can easily drop the old index and rebuild it from scratch.
-```php
-// Deletes old tables for the collection and re-indexes everything from Source
-$client->rebuild('articles');
-
-// Or just delete the index tables without analyzing the source
-$client->clean('articles');
-```
-
 ## Architecture Note: SQLite vs MySQL
-- Use **SQLite** for maximum performance and read speed if your application runs on a single server.
-- Use **MySQL** if your application is distributed across multiple instances (load balancers) and needs a centralized index.
+
+- Use **SQLite** (WAL mode) for maximum throughput and sub-millisecond search latency on single-server deployments.
+- Use **MySQL/MariaDB** when multiple application servers need a shared, centralized search index.
 
 ## License
+
 MIT License.

@@ -62,9 +62,10 @@ foreach ($criticalExtensions as $ext => $reason) {
 
 // 3. Optional but highly recommended Storage/Feature Extensions
 $optionalExtensions = [
-    'pdo_sqlite' => 'Required if you want to use the high-performance local SQLite storage.',
+    'pdo_sqlite' => 'Required if you want to use the high-performance local SQLite (WAL) storage.',
     'pdo_mysql' => 'Required if you plan to use MySQL as your storage or index source.',
-    'intl' => 'Required for the `Transliterator` feature (cross-alphabet fuzzy matching).'
+    'intl' => 'Recommended for Unicode NFC normalization (macOS NFD fix) and non-Cyrillic script transliteration.',
+    'iconv' => 'Recommended for extended legacy encodings (MacCyrillic, CP1250, etc.) and malformed UTF-8 repair.'
 ];
 
 if ($isCli) {

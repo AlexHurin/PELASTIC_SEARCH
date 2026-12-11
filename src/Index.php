@@ -15,6 +15,11 @@ class Index
         $this->collection = $collection;
     }
 
+    public function getCollection(): string
+    {
+        return $this->collection;
+    }
+
     public function initialize(): void
     {
         $this->storage->initialize($this->collection);
@@ -30,25 +35,54 @@ class Index
         $this->storage->commit();
     }
 
+    public function rollBack(): void
+    {
+        $this->storage->rollBack();
+    }
+
+    public function inTransaction(): bool
+    {
+        return $this->storage->inTransaction();
+    }
+
+    /**
+     * Store a single document with unweighted token list (backward-compatible API).
+     */
     public function addDocument(Document $doc, array $tokens, array $fieldsToIndex): void
     {
         $docId = $doc->getId();
-
-        // Extract only the fields we want to index/store to save space
-        $fieldsToStore = [];
-        if (empty($fieldsToIndex)) {
-            $fieldsToStore = $doc->getData();
-        } else {
-            foreach ($fieldsToIndex as $field) {
-                $fieldsToStore[$field] = $doc->get($field);
-            }
-        }
+        $fieldsToStore = $this->extractStoredFields($doc, $fieldsToIndex);
 
         $termCounts = array_count_values($tokens);
         $length = count($tokens);
 
         $this->storage->storeDocument($this->collection, $docId, $fieldsToStore, $length);
         $this->storage->storeTermFrequencies($this->collection, $docId, $termCounts);
+    }
+
+    /**
+     * Store a single document with pre-computed (possibly field-weighted) term frequencies.
+     *
+     * @param array<string, int|float> $termWeights
+     */
+    public function addDocumentWeighted(
+        string|int $docId,
+        array $fieldsToStore,
+        array $termWeights,
+        int $tokenLength
+    ): void {
+        $this->storage->storeDocument($this->collection, $docId, $fieldsToStore, $tokenLength);
+        $this->storage->storeTermFrequencies($this->collection, $docId, $termWeights);
+    }
+
+    /**
+     * Store a batch of documents in bulk for high-throughput indexing.
+     *
+     * @param array<int, array{id: string|int, fields: array, length: int, terms: array<string, int|float>}> $documents
+     */
+    public function addDocumentsBatch(array $documents): void
+    {
+        $this->storage->storeDocumentsBatch($this->collection, $documents);
     }
 
     public function deleteDocument(string|int $docId): void
@@ -65,40 +99,57 @@ class Index
     }
 
     /**
-     * Retrieves postings for the term and any similar terms within the Levenshtein distance.
+     * Retrieves postings for the term and any similar terms within the edit distance.
+     * Uses batched postings retrieval (eliminates N+1 queries).
      */
     public function getFuzzyInvertedIndex(string $term, int $maxDistance = 0): array
     {
-        $exactPostings = $this->storage->getPostingsList($this->collection, $term);
-
         if ($maxDistance <= 0) {
-            return $exactPostings;
+            return $this->storage->getPostingsList($this->collection, $term);
         }
 
         $similarTerms = $this->storage->findSimilarTerms($this->collection, $term, $maxDistance);
+        $termsToFetch = array_values(array_unique(array_merge([$term], $similarTerms)));
+        $batchPostings = $this->storage->getPostingsForTerms($this->collection, $termsToFetch);
 
-        // If the exact term was already in similar terms, it's fine, we merge everything
         $aggregatedPostings = [];
-
-        foreach ($similarTerms as $simTerm) {
-            $simPostings = $this->storage->getPostingsList($this->collection, $simTerm);
-            foreach ($simPostings as $docId => $freq) {
+        foreach ($batchPostings as $postings) {
+            foreach ($postings as $docId => $entry) {
                 if (!isset($aggregatedPostings[$docId])) {
                     $aggregatedPostings[$docId] = 0;
                 }
-                $aggregatedPostings[$docId] += $freq;
-            }
-        }
-
-        // Merge exact postings just in case the original term wasn't in the DB at all
-        // but it might match partially (though conceptually findSimilarTerms should find all)
-        foreach ($exactPostings as $docId => $freq) {
-            if (!isset($aggregatedPostings[$docId])) {
-                $aggregatedPostings[$docId] = $freq;
+                $aggregatedPostings[$docId] += $entry['frequency'];
             }
         }
 
         return $aggregatedPostings;
+    }
+
+    /**
+     * Batch fetch postings and document lengths for multiple terms in one query.
+     *
+     * @param string[] $terms
+     * @return array<string, array<string, array{frequency: float, length: int}>>
+     */
+    public function getPostingsForTerms(array $terms): array
+    {
+        return $this->storage->getPostingsForTerms($this->collection, $terms);
+    }
+
+    /**
+     * @return array<string, int> Map of term => edit distance
+     */
+    public function findSimilarTermsWithDistance(string $term, int $maxDistance): array
+    {
+        return $this->storage->findSimilarTermsWithDistance($this->collection, $term, $maxDistance);
+    }
+
+    /**
+     * @return string[]
+     */
+    public function findPrefixTerms(string $prefix, int $limit = 50): array
+    {
+        return $this->storage->findPrefixTerms($this->collection, $prefix, $limit);
     }
 
     public function getDocumentField(string|int $docId, ?string $field): mixed
@@ -112,8 +163,49 @@ class Index
         return $fields[$field] ?? null;
     }
 
+    /**
+     * Batch fetch stored fields for multiple document IDs in one query.
+     *
+     * @param array<int, string|int> $docIds
+     * @return array<string, array>
+     */
+    public function getDocumentsFields(array $docIds): array
+    {
+        return $this->storage->getDocumentsFields($this->collection, $docIds);
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getAllDocumentIds(int $limit = 1000, int $offset = 0): array
+    {
+        return $this->storage->getAllDocumentIds($this->collection, $limit, $offset);
+    }
+
     public function getTotalDocuments(): int
     {
         return $this->storage->getTotalDocuments($this->collection);
+    }
+
+    /**
+     * @return array{total_docs: int, avg_length: float}
+     */
+    public function getCollectionStats(): array
+    {
+        return $this->storage->getCollectionStats($this->collection);
+    }
+
+    private function extractStoredFields(Document $doc, array $fieldsToIndex): array
+    {
+        if (empty($fieldsToIndex)) {
+            return $doc->getData();
+        }
+
+        $fieldsToStore = [];
+        foreach ($fieldsToIndex as $key => $val) {
+            $fieldName = is_string($key) ? $key : (string) $val;
+            $fieldsToStore[$fieldName] = $doc->get($fieldName);
+        }
+        return $fieldsToStore;
     }
 }
