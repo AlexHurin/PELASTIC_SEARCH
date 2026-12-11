@@ -1,4 +1,9 @@
 /example.php
 /example_v2.php
 /vendor
+/composer.lock
+/index_data.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 .DS_Store

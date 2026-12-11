@@ -32,10 +32,17 @@ php tests/run.php
 
 ## Встановлення
 
-Встановіть через Composer:
+Встановіть через Composer (Packagist):
 
 ```bash
-composer require alex/pelastic-search
+composer require alexhurin/pelastic-search
+```
+
+Або напряму з GitHub через Composer VCS-репозиторій:
+
+```bash
+composer config repositories.pelastic vcs https://github.com/AlexHurin/PELASTIC_SEARCH.git
+composer require alexhurin/pelastic-search:^1.0
 ```
 
 ## Конфігурація (`config.php`)

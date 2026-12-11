@@ -32,10 +32,17 @@ php tests/run.php
 
 ## Installation
 
-Install via Composer:
+Install via Composer (Packagist):
 
 ```bash
-composer require alex/pelastic-search
+composer require alexhurin/pelastic-search
+```
+
+Or install directly from GitHub via Composer VCS repository:
+
+```bash
+composer config repositories.pelastic vcs https://github.com/AlexHurin/PELASTIC_SEARCH.git
+composer require alexhurin/pelastic-search:^1.0
 ```
 
 ## Configuration (`config.php`)

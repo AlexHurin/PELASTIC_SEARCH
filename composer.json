@@ -1,7 +1,33 @@
 {
-    "name": "alex/pelastic-search",
+    "name": "alexhurin/pelastic-search",
     "description": "A lightweight PHP Elasticsearch analog with BM25 ranking, multibyte fuzzy search, and multi-encoding support",
     "type": "library",
+    "license": "MIT",
+    "homepage": "https://github.com/AlexHurin/PELASTIC_SEARCH",
+    "keywords": [
+        "php",
+        "search",
+        "full-text-search",
+        "elasticsearch",
+        "bm25",
+        "fuzzy-search",
+        "sqlite",
+        "mysql",
+        "transliteration",
+        "encoding",
+        "cp1251",
+        "utf-8"
+    ],
+    "authors": [
+        {
+            "name": "Alex Hurin",
+            "homepage": "https://github.com/AlexHurin"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/AlexHurin/PELASTIC_SEARCH/issues",
+        "source": "https://github.com/AlexHurin/PELASTIC_SEARCH"
+    },
     "autoload": {
         "psr-4": {
             "PElastic\\": "src/"
@@ -21,5 +47,6 @@
     },
     "scripts": {
         "test": "php tests/run.php"
-    }
+    },
+    "minimum-stability": "stable"
 }
